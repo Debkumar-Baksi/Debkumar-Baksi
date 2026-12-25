@@ -79,6 +79,7 @@ I'm up for startups and ambitious ideas, and always happy to talk machine learni
 <p>
 <a href="https://www.linkedin.com/in/debkumar-baksi-269738279"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/linkedin-dark.svg"><img src="assets/linkedin-light.svg" width="49%" alt="LinkedIn: Debkumar Baksi"></picture></a>
 <a href="https://www.instagram.com/dkbaksi/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/instagram-dark.svg"><img src="assets/instagram-light.svg" width="49%" alt="Instagram: @dkbaksi"></picture></a>
+<a href="https://x.com/dkbaksi"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/x-dark.svg"><img src="assets/x-light.svg" width="49%" alt="X: @dkbaksi"></picture></a>
 </p>
 
 <sub>Powered by caffeine. Whatever you do, <a href="https://drive.google.com/file/d/1eih2opriEB8H618t4lWSJcQR3-n0ITt-/view?usp=sharing">do not click this</a>.</sub>
