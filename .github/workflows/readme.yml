@@ -23,12 +23,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Redraw from the current repo list
+      - name: Refresh the latest projects
         run: python3 scripts/build.py
 
       - name: Commit if anything changed
         run: |
-          git add README.md assets
+          git add README.md
           if git diff --cached --quiet; then
             echo "Nothing new."
             exit 0
