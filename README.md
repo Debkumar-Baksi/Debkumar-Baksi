@@ -8,6 +8,7 @@ I rebuild things to find out how they work.
 
 ## Work
 
+- **[repo-gardener](https://github.com/Debkumar-Baksi/repo-gardener)**: looks after all my repos through pull requests
 - **[Prometheus](https://github.com/Debkumar-Baksi/PROJECT_PROMETHEUS)**: AI you can take apart
 - **[ftree](https://github.com/Debkumar-Baksi/tree_file_viewer)**: `tree` and `ls` in one C++ file
 - **[wyag](https://github.com/Debkumar-Baksi/Write_Yourself_A_Git)**: Git, rewritten in Python
@@ -18,8 +19,8 @@ I rebuild things to find out how they work.
 
 <!-- latest:start -->
 - [debkumar-baksi.github.io](https://github.com/Debkumar-Baksi/debkumar-baksi.github.io) · HTML · Dec 2026
-- [PROJECT_PROMETHEUS_frontend](https://github.com/Debkumar-Baksi/PROJECT_PROMETHEUS_frontend) · JavaScript · Dec 2026
-- [Codeforces](https://github.com/Debkumar-Baksi/Codeforces) · C++ · Jul 2026
+- [PROJECT_PROMETHEUS_frontend](https://github.com/Debkumar-Baksi/PROJECT_PROMETHEUS_frontend) · JavaScript · Jun 2026
+- [Codeforces](https://github.com/Debkumar-Baksi/Codeforces) · C++ · Apr 2026
 - [POOP-Python_Object_Oriented_Programming](https://github.com/Debkumar-Baksi/POOP-Python_Object_Oriented_Programming) · Dec 2025
 - [Predictive_Analytics_Web_Application](https://github.com/Debkumar-Baksi/Predictive_Analytics_Web_Application) · Python · Dec 2025
 <!-- latest:end -->
