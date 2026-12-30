@@ -31,7 +31,7 @@ jobs:
 
       - name: Maintain repository documentation
         env:
-          MAINTENANCE_GH_TOKEN: ${{ secrets.MAINTENANCE_GH_TOKEN }}
+          MAINTENANCE_GH_TOKEN: ${{ secrets.REPOSITORY_MAINTENANCE_TOKEN }}
           MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
           MODEL_API_BASE_URL: ${{ vars.MODEL_API_BASE_URL }}
           MODEL_NAME: ${{ vars.MODEL_NAME }}

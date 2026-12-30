@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).parents[1] / "scripts" / "maintain_repositories.py"
+WORKFLOW = Path(__file__).parents[1] / ".github" / "workflows" / "repository-maintenance.yml"
 SPEC = importlib.util.spec_from_file_location("maintain_repositories", SCRIPT)
 maintenance = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(maintenance)
@@ -148,6 +149,12 @@ Run the documented command after installation.
             (Path(temp) / "README.rst").write_text("Existing reStructuredText docs")
             with self.assertRaisesRegex(maintenance.MaintenanceError, "non-Markdown README"):
                 maintenance.readme_file(Path(temp))
+
+    def test_workflow_uses_configured_secret_and_keeps_schedule_gated(self):
+        workflow = WORKFLOW.read_text()
+        self.assertIn("secrets.REPOSITORY_MAINTENANCE_TOKEN", workflow)
+        self.assertIn("default: true", workflow)
+        self.assertIn("vars.REPOSITORY_MAINTENANCE_ENABLED == 'true'", workflow)
 
 
 if __name__ == "__main__":
