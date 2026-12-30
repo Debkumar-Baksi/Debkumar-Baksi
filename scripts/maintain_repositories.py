@@ -433,7 +433,25 @@ def create_documentation_pr(
     content_suffix = hashlib.sha256(readme_content.encode("utf-8")).hexdigest()[:10]
     branch = f"{BRANCH_PREFIX}/{repo_suffix}-{content_suffix}"
     if dry_run:
-        LOG.info("DRY RUN: would update README and open PR for %s (%s)", repo["full_name"], summary)
+        output_dir = os.environ.get("DRY_RUN_OUTPUT_DIR")
+        if output_dir:
+            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", repo["full_name"])
+            preview_dir = Path(output_dir)
+            preview_dir.mkdir(parents=True, exist_ok=True)
+            (preview_dir / f"{safe_name}-README.md").write_text(
+                readme_content, encoding="utf-8", newline="\n"
+            )
+            (preview_dir / f"{safe_name}-summary.txt").write_text(
+                f"Repository: {repo['full_name']}\nSummary: {summary}\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+        LOG.info(
+            "DRY RUN: would update README and open PR for %s (%s); preview artifact created=%s",
+            repo["full_name"],
+            summary,
+            bool(output_dir),
+        )
         return
 
     run_command("git", "checkout", "-b", branch, cwd=repo_dir)

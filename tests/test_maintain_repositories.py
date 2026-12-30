@@ -94,13 +94,20 @@ Run the documented command after installation.
     def test_dry_run_never_executes_git_or_pull_request_writes(self):
         with tempfile.TemporaryDirectory() as temp:
             with patch.object(maintenance, "run_command") as command:
-                maintenance.create_documentation_pr(
-                    self.repo,
-                    Path(temp),
-                    Path(temp) / "README.md",
-                    self.generated_readme,
+                with patch.dict(maintenance.os.environ, {"DRY_RUN_OUTPUT_DIR": temp}):
+                    maintenance.create_documentation_pr(
+                        self.repo,
+                        Path(temp),
+                        Path(temp) / "README.md",
+                        self.generated_readme,
+                        "Adds evidence-backed docs.",
+                        dry_run=True,
+                    )
+                preview = Path(temp) / "Debkumar-Baksi-sample-README.md"
+                self.assertEqual(preview.read_text(), self.generated_readme)
+                self.assertIn(
                     "Adds evidence-backed docs.",
-                    dry_run=True,
+                    (Path(temp) / "Debkumar-Baksi-sample-summary.txt").read_text(),
                 )
         command.assert_not_called()
 
