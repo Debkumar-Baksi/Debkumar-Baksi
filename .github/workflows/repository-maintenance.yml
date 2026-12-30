@@ -1,0 +1,41 @@
+name: Repository maintenance
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview proposed README changes without creating branches or pull requests"
+        required: true
+        type: boolean
+        default: true
+      target_repository:
+        description: "Optional owner/repository to test; empty means all owned repositories"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repository-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintain:
+    if: github.event_name == 'workflow_dispatch' || vars.REPOSITORY_MAINTENANCE_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Maintain repository documentation
+        env:
+          MAINTENANCE_GH_TOKEN: ${{ secrets.MAINTENANCE_GH_TOKEN }}
+          MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
+          MODEL_API_BASE_URL: ${{ vars.MODEL_API_BASE_URL }}
+          MODEL_NAME: ${{ vars.MODEL_NAME }}
+          MAINTENANCE_OWNER: Debkumar-Baksi
+          DRY_RUN: ${{ github.event_name == 'schedule' && 'false' || (inputs.dry_run == true && 'true' || 'false') }}
+          TARGET_REPOSITORY: ${{ inputs.target_repository }}
+        run: python3 scripts/maintain_repositories.py
