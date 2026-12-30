@@ -33,6 +33,10 @@ MAX_FILE_BYTES = 12_000
 MAX_CONTEXT_BYTES = 60_000
 MAX_README_BYTES = 30_000
 RETRIES = 4
+MAX_MODEL_REQUESTS_PER_DAY = 10
+MIN_MODEL_REQUEST_INTERVAL_SECONDS = 20
+PRIORITY_REPOSITORY_SLOTS = 5
+NEW_REPOSITORY_PRIORITY_DAYS = 30
 TRANSIENT_STATUS = {408, 425, 429, 500, 502, 503, 504}
 SKIP_DIRS = {
     ".git", ".github", ".idea", ".vscode", "build", "dist", "node_modules",
@@ -69,6 +73,90 @@ LOG = logging.getLogger("repository-maintenance")
 
 class MaintenanceError(RuntimeError):
     """A failure that should be recorded without stopping other repositories."""
+
+
+class ModelRequestBudgetExhausted(MaintenanceError):
+    """The persisted daily model request allowance has been consumed."""
+
+
+def utc_date() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def load_state(path: Path) -> dict:
+    if not path.is_file():
+        return {
+            "date": utc_date(),
+            "model_requests_today": 0,
+            "last_model_request_at": 0,
+            "model_retry_not_before": 0,
+            "priority_cursor": "",
+            "backlog_cursor": "",
+            "repositories": {},
+        }
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise MaintenanceError(f"Unable to read persisted state: {exc}") from exc
+    if not isinstance(state, dict) or not isinstance(state.get("repositories", {}), dict):
+        raise MaintenanceError("Persisted maintenance state has an invalid format")
+    if state.get("date") != utc_date():
+        state["date"] = utc_date()
+        state["model_requests_today"] = 0
+        state["model_retry_not_before"] = 0
+    state.setdefault("model_requests_today", 0)
+    state.setdefault("last_model_request_at", 0)
+    state.setdefault("model_retry_not_before", 0)
+    state.setdefault("priority_cursor", "")
+    state.setdefault("backlog_cursor", "")
+    state.setdefault("repositories", {})
+    return state
+
+
+def save_state(path: Path, state: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_suffix(path.suffix + ".tmp")
+    temp_path.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temp_path.replace(path)
+
+
+class ModelRequestBudget:
+    def __init__(self, path: Path, state: dict):
+        self.path = path
+        self.state = state
+
+    def reserve_request(self) -> None:
+        if self.state["date"] != utc_date():
+            self.state["date"] = utc_date()
+            self.state["model_requests_today"] = 0
+            self.state["model_retry_not_before"] = 0
+        if self.state["model_requests_today"] >= MAX_MODEL_REQUESTS_PER_DAY:
+            raise ModelRequestBudgetExhausted(
+                f"Daily model request limit ({MAX_MODEL_REQUESTS_PER_DAY}) reached"
+            )
+
+        now = time.time()
+        allowed_at = max(
+            self.state.get("last_model_request_at", 0)
+            + MIN_MODEL_REQUEST_INTERVAL_SECONDS,
+            self.state.get("model_retry_not_before", 0),
+        )
+        delay = max(0, allowed_at - now)
+        if delay:
+            LOG.info("Waiting %.1f seconds to respect model request spacing", delay)
+            time.sleep(delay)
+        now = time.time()
+        self.state["model_retry_not_before"] = 0
+        self.state["last_model_request_at"] = now
+        self.state["model_requests_today"] += 1
+        save_state(self.path, self.state)
+
+    def defer_retry(self, delay: int) -> None:
+        self.state["model_retry_not_before"] = max(
+            self.state.get("model_retry_not_before", 0),
+            time.time() + max(delay, MIN_MODEL_REQUEST_INTERVAL_SECONDS),
+        )
+        save_state(self.path, self.state)
 
 
 def request_json(
@@ -181,28 +269,66 @@ def model_configured() -> bool:
     return bool(MODEL_API_KEY and MODEL_API_BASE_URL.startswith("https://") and MODEL_NAME)
 
 
-def model_chat(messages: list[dict], max_tokens: int = 4500) -> str:
+def model_chat(
+    messages: list[dict],
+    budget: ModelRequestBudget,
+    max_tokens: int = 4500,
+) -> str:
     if not model_configured():
         raise MaintenanceError(
             "Configure MODEL_API_KEY, MODEL_API_BASE_URL (HTTPS), and MODEL_NAME"
         )
     url = f"{MODEL_API_BASE_URL}/chat/completions"
-    response = request_json(
-        url,
-        token=MODEL_API_KEY or "",
-        method="POST",
-        payload={
+    payload = {
             "model": MODEL_NAME,
             "messages": messages,
             "temperature": 0.2,
             "max_tokens": max_tokens,
-        },
-        extra_headers={"Content-Type": "application/json"},
-    )
-    try:
-        return response["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
-        raise MaintenanceError("Model returned an invalid chat completion response") from exc
+    }
+
+    for attempt in range(RETRIES):
+        budget.reserve_request()
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode(),
+            method="POST",
+            headers={
+                "Authorization": f"Bearer {MODEL_API_KEY}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "repository-maintenance-agent",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:
+                body = response.read()
+            try:
+                result = json.loads(body)
+                return result["choices"][0]["message"]["content"]
+            except (json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+                raise MaintenanceError(
+                    "Model returned an invalid chat completion response"
+                ) from exc
+        except urllib.error.HTTPError as exc:
+            if exc.code not in {429, 503}:
+                raise MaintenanceError(f"Model API returned HTTP {exc.code}") from exc
+            if attempt == RETRIES - 1:
+                raise MaintenanceError(
+                    f"Model API returned HTTP {exc.code} after {RETRIES} attempts"
+                ) from exc
+            delay = max(retry_delay(exc.headers, attempt), MIN_MODEL_REQUEST_INTERVAL_SECONDS)
+            budget.defer_retry(delay)
+            LOG.warning("Model API returned HTTP %s; retrying after at least %ss", exc.code, delay)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            if attempt == RETRIES - 1:
+                raise MaintenanceError(
+                    f"Model API network request failed after {RETRIES} attempts: {exc}"
+                ) from exc
+            delay = max(2**attempt, MIN_MODEL_REQUEST_INTERVAL_SECONDS)
+            budget.defer_retry(delay)
+            LOG.warning("Model API network request failed; retrying after at least %ss", delay)
+
+    raise MaintenanceError("Model API request exhausted retries")
 
 
 def safe_source_files(repo_dir: Path) -> list[dict[str, str]]:
@@ -370,7 +496,12 @@ def preserve_existing_paragraphs(original: str, candidate: str) -> bool:
     return all(paragraph in candidate for paragraph in paragraphs)
 
 
-def improve_readme(repo: dict, evidence: list[dict[str, str]], readme: str) -> tuple[str | None, str]:
+def improve_readme(
+    repo: dict,
+    evidence: list[dict[str, str]],
+    readme: str,
+    budget: ModelRequestBudget,
+) -> tuple[str | None, str]:
     if not evidence:
         raise MaintenanceError("No safe, relevant source/configuration files found")
     if len(readme.encode("utf-8")) > MAX_README_BYTES:
@@ -378,7 +509,7 @@ def improve_readme(repo: dict, evidence: list[dict[str, str]], readme: str) -> t
     if not readme.strip() and not repo.get("description") and not repo.get("language"):
         raise MaintenanceError("Insufficient repository metadata and source evidence")
 
-    result = parse_model_result(model_chat(build_prompt(repo, evidence, readme)))
+    result = parse_model_result(model_chat(build_prompt(repo, evidence, readme), budget))
     candidate = result["readme"].strip() + "\n"
     summary = " ".join(result["summary"].split())[:300]
     if not result["meaningful"] or candidate == readme:
@@ -493,27 +624,116 @@ def create_documentation_pr(
     LOG.info("Created documentation pull request: %s (%s)", repo["full_name"], branch)
 
 
-def maintain_repo(repo: dict, workspace: Path, dry_run: bool) -> str:
+def repository_fingerprint(repo: dict) -> str:
+    relevant = {
+        key: repo.get(key)
+        for key in ("created_at", "default_branch", "description", "language", "pushed_at", "size")
+    }
+    return hashlib.sha256(json.dumps(relevant, sort_keys=True).encode()).hexdigest()
+
+
+def repository_is_unchanged(repo: dict, state: dict, dry_run: bool = False) -> bool:
+    previous = state["repositories"].get(repo["full_name"])
+    fingerprint_key = "preview_fingerprint" if dry_run else "fingerprint"
+    return bool(previous and previous.get(fingerprint_key) == repository_fingerprint(repo))
+
+
+def is_recent_repository(repo: dict) -> bool:
+    created = repo.get("created_at")
+    if not created:
+        return False
+    try:
+        created_at = datetime.fromisoformat(created.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    age = datetime.now(timezone.utc) - created_at
+    return age.days <= NEW_REPOSITORY_PRIORITY_DAYS
+
+
+def rotate_after(repositories: list[dict], cursor: str) -> list[dict]:
+    if not repositories or not cursor:
+        return repositories
+    for index, repo in enumerate(repositories):
+        if repo["full_name"] == cursor:
+            return repositories[index + 1:] + repositories[:index + 1]
+    return repositories
+
+
+def select_candidates(
+    repositories: list[dict],
+    state: dict,
+    dry_run: bool = False,
+) -> list[tuple[dict, str]]:
+    eligible = [
+        repo for repo in repositories
+        if not repository_is_unchanged(repo, state, dry_run)
+    ]
+    priority = sorted(
+        (
+            repo for repo in eligible
+            if is_recent_repository(repo)
+            or state["repositories"].get(repo["full_name"], {}).get("readme_missing", False)
+        ),
+        key=lambda repo: (repo.get("created_at", ""), repo["full_name"]),
+        reverse=True,
+    )
+    backlog = sorted(
+        (repo for repo in eligible if repo not in priority),
+        key=lambda repo: (repo.get("created_at", ""), repo["full_name"]),
+    )
+    priority = rotate_after(priority, state.get("priority_cursor", ""))
+    backlog = rotate_after(backlog, state.get("backlog_cursor", ""))
+
+    priority_count = min(PRIORITY_REPOSITORY_SLOTS, len(priority))
+    backlog_count = min(
+        MAX_MODEL_REQUESTS_PER_DAY - priority_count,
+        len(backlog),
+    )
+    selected: list[tuple[dict, str]] = [
+        *((repo, "priority") for repo in priority[:priority_count]),
+        *((repo, "backlog") for repo in backlog[:backlog_count]),
+    ]
+    remaining = MAX_MODEL_REQUESTS_PER_DAY - len(selected)
+    if remaining:
+        selected.extend(
+            (repo, "priority") for repo in priority[priority_count:priority_count + remaining]
+        )
+        remaining = MAX_MODEL_REQUESTS_PER_DAY - len(selected)
+    if remaining:
+        selected.extend(
+            (repo, "backlog") for repo in backlog[backlog_count:backlog_count + remaining]
+        )
+    return selected
+
+
+def maintain_repo(
+    repo: dict,
+    workspace: Path,
+    dry_run: bool,
+    budget: ModelRequestBudget,
+    previous_state: dict,
+) -> tuple[str, bool]:
     if repo.get("archived") or repo.get("fork"):
-        return "skipped"
+        return "skipped", previous_state.get("readme_missing", False)
     if (repo.get("owner") or {}).get("login", "").lower() != OWNER.lower():
-        return "skipped"
+        return "skipped", previous_state.get("readme_missing", False)
 
     duplicate = open_maintenance_pr(repo)
     if duplicate:
         LOG.info("Skipping %s: open maintenance PR #%s", repo["full_name"], duplicate["number"])
-        return "duplicate"
+        return "duplicate", previous_state.get("readme_missing", False)
 
     directory = workspace / base64.urlsafe_b64encode(repo["full_name"].encode()).decode().rstrip("=")
     clone_repo(repo, directory)
     readme_path, readme = readme_file(directory)
+    readme_missing = not bool(readme.strip())
     evidence = safe_source_files(directory)
-    changed, summary = improve_readme(repo, evidence, readme)
+    changed, summary = improve_readme(repo, evidence, readme, budget)
     if changed is None:
         LOG.info("No meaningful README change for %s: %s", repo["full_name"], summary)
-        return "unchanged"
+        return "unchanged", readme_missing
     create_documentation_pr(repo, directory, readme_path, changed, summary, dry_run)
-    return "dry-run" if dry_run else "pull-request"
+    return ("dry-run" if dry_run else "pull-request"), readme_missing
 
 
 def main() -> int:
@@ -531,37 +751,98 @@ def main() -> int:
     target_repository = os.environ.get("TARGET_REPOSITORY", "").strip().lower()
     if target_repository and "/" not in target_repository:
         target_repository = f"{OWNER}/{target_repository}"
+    state_path = Path(os.environ.get(
+        "MAINTENANCE_STATE_PATH",
+        str(Path(tempfile.gettempdir()) / "repository-maintenance-state.json"),
+    ))
+    state = load_state(state_path)
+    save_state(state_path, state)
+    budget = ModelRequestBudget(state_path, state)
 
     counts: dict[str, int] = {}
     failures: list[str] = []
+    repositories: list[dict] = []
     target_found = not bool(target_repository)
     try:
-        with tempfile.TemporaryDirectory(prefix="repository-maintenance-") as temp:
-            workspace = Path(temp)
-            for repo in paginated("/user/repos?affiliation=owner&sort=created&direction=desc"):
-                if (repo.get("owner") or {}).get("login", "").lower() != OWNER.lower():
-                    continue
-                if target_repository and repo.get("full_name", "").lower() != target_repository:
-                    continue
-                target_found = True
-                if repo.get("archived") or repo.get("fork"):
-                    LOG.info("Skipping archived repository or fork: %s", repo.get("full_name"))
-                    continue
-                full_name = repo.get("full_name", "<unknown>")
-                try:
-                    status = maintain_repo(repo, workspace, dry_run)
-                    counts[status] = counts.get(status, 0) + 1
-                except Exception:
-                    LOG.exception("Failed to maintain %s", full_name)
-                    failures.append(full_name)
+        for repo in paginated("/user/repos?affiliation=owner&sort=created&direction=desc"):
+            if (repo.get("owner") or {}).get("login", "").lower() != OWNER.lower():
+                continue
+            if target_repository and repo.get("full_name", "").lower() != target_repository:
+                continue
+            target_found = True
+            if repo.get("archived") or repo.get("fork"):
+                LOG.info("Skipping archived repository or fork: %s", repo.get("full_name"))
+                continue
+            repositories.append(repo)
     except Exception:
         LOG.exception("Repository discovery failed")
         return 1
 
-    LOG.info("Run complete; dry_run=%s counts=%s failures=%d", dry_run, counts, len(failures))
+    candidates = select_candidates(repositories, state, dry_run)
+    LOG.info(
+        "Discovered %d owned repositories; %d changed or unprocessed candidates; "
+        "%d model requests already used today",
+        len(repositories),
+        len(candidates),
+        state["model_requests_today"],
+    )
     if not target_found:
         LOG.error("Requested repository was not found among repositories owned by %s", OWNER)
         return 2
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="repository-maintenance-") as temp:
+            workspace = Path(temp)
+            for repo, group in candidates:
+                if state["model_requests_today"] >= MAX_MODEL_REQUESTS_PER_DAY:
+                    LOG.warning(
+                        "Daily model request budget exhausted; remaining candidates will be "
+                        "eligible on subsequent runs"
+                    )
+                    break
+                full_name = repo.get("full_name", "<unknown>")
+                previous_state = state["repositories"].get(full_name, {})
+                try:
+                    status, readme_missing = maintain_repo(
+                        repo, workspace, dry_run, budget, previous_state
+                    )
+                    counts[status] = counts.get(status, 0) + 1
+                    repo_state = {
+                        **previous_state,
+                        "readme_missing": readme_missing,
+                        "last_processed": datetime.now(timezone.utc).isoformat(),
+                        "last_status": status,
+                    }
+                    fingerprint_key = "preview_fingerprint" if dry_run else "fingerprint"
+                    repo_state[fingerprint_key] = repository_fingerprint(repo)
+                    state["repositories"][full_name] = repo_state
+                    if group == "priority":
+                        state["priority_cursor"] = full_name
+                    else:
+                        state["backlog_cursor"] = full_name
+                    save_state(state_path, state)
+                except ModelRequestBudgetExhausted:
+                    LOG.warning(
+                        "Daily model request budget exhausted while processing %s; "
+                        "stopping this run",
+                        full_name,
+                    )
+                    break
+                except Exception:
+                    LOG.exception("Failed to maintain %s", full_name)
+                    failures.append(full_name)
+    except Exception:
+        LOG.exception("Repository maintenance run failed")
+        return 1
+
+    LOG.info(
+        "Run complete; dry_run=%s counts=%s failures=%d model_requests_today=%d/%d",
+        dry_run,
+        counts,
+        len(failures),
+        state["model_requests_today"],
+        MAX_MODEL_REQUESTS_PER_DAY,
+    )
     return 1 if failures else 0
 
 
