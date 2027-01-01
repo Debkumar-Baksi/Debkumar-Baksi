@@ -21,8 +21,8 @@ I rebuild things to find out how they work.
 - [debkumar-baksi.github.io](https://github.com/Debkumar-Baksi/debkumar-baksi.github.io) · HTML · Dec 2026
 - [PROJECT_PROMETHEUS_frontend](https://github.com/Debkumar-Baksi/PROJECT_PROMETHEUS_frontend) · JavaScript · Jun 2026
 - [Codeforces](https://github.com/Debkumar-Baksi/Codeforces) · C++ · Apr 2026
-- [POOP-Python_Object_Oriented_Programming](https://github.com/Debkumar-Baksi/POOP-Python_Object_Oriented_Programming) · Dec 2025
 - [Predictive_Analytics_Web_Application](https://github.com/Debkumar-Baksi/Predictive_Analytics_Web_Application) · Python · Dec 2025
+- [Evolutionary-approaches-for-Biomedical-Data-Selection](https://github.com/Debkumar-Baksi/Evolutionary-approaches-for-Biomedical-Data-Selection) · Python · Dec 2025
 <!-- latest:end -->
 
 [All repositories](https://github.com/Debkumar-Baksi?tab=repositories)
